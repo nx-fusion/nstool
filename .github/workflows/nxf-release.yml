@@ -1,0 +1,180 @@
+name: Build release assets
+
+# Builds nstool for all four supported targets and attaches the zips to a
+# GitHub Release when a tag is pushed. Linux and both macOS arches come from
+# the Makefile; Windows uses the upstream Visual Studio solution (the Makefile
+# mingw path does not compile because libtoolchain includes <Windows.h> with
+# the wrong case for a case-sensitive Linux filesystem).
+#
+# workflow_dispatch runs the builds without publishing, for validation.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: linux-x86_64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build
+        run: |
+          make deps
+          make -j"$(nproc)"
+      - name: Smoke test
+        run: ./bin/nstool 2>&1 | head -3 || true
+      - name: Package
+        run: |
+          set -euo pipefail
+          name="${{ github.ref_type == 'tag' && github.ref_name || 'snapshot' }}"
+          mkdir -p licenses
+          cp LICENSE licenses/nstool-LICENSE
+          cp deps/libpietendo/LICENSE licenses/libpietendo-LICENSE
+          cp deps/libtoolchain/LICENSE licenses/libtoolchain-LICENSE
+          cp deps/libfmt/LICENSE.rst licenses/libfmt-LICENSE.rst
+          cp deps/liblz4/LICENSE licenses/liblz4-LICENSE
+          cp deps/libmbedtls/LICENSE licenses/libmbedtls-LICENSE
+          out="nstool-${name}-ubuntu_x86_64.zip"
+          zip -j "$out" bin/nstool licenses/*
+          sha256sum "$out" > "$out.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: nstool-*.zip*
+
+  windows-x64:
+    name: win-x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build
+        run: msbuild .\build\visualstudio\nstool.sln /p:configuration=Release /p:platform=x64 /m
+      - name: Smoke test
+        run: .\build\visualstudio\x64\Release\nstool.exe 2>&1 | Select-Object -First 3
+        continue-on-error: true
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "snapshot" }
+          $stage = "stage"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item .\build\visualstudio\x64\Release\nstool.exe $stage\
+          New-Item -ItemType Directory -Force "$stage\licenses" | Out-Null
+          Copy-Item LICENSE "$stage\licenses\nstool-LICENSE"
+          Copy-Item deps\libpietendo\LICENSE "$stage\licenses\libpietendo-LICENSE"
+          Copy-Item deps\libtoolchain\LICENSE "$stage\licenses\libtoolchain-LICENSE"
+          Copy-Item deps\libfmt\LICENSE.rst "$stage\licenses\libfmt-LICENSE.rst"
+          Copy-Item deps\liblz4\LICENSE "$stage\licenses\liblz4-LICENSE"
+          Copy-Item deps\libmbedtls\LICENSE "$stage\licenses\libmbedtls-LICENSE"
+          $out = "nstool-$name-win_x64.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $out -Force
+          $hash = (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
+          "$hash  $out" | Out-File -Encoding ascii "$out.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-x64
+          path: nstool-*.zip*
+
+  macos-x86_64:
+    name: macos-x86_64
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build
+        env:
+          PROJECT_PLATFORM_ARCH: x86_64
+        run: |
+          make deps
+          make -j"$(sysctl -n hw.ncpu)"
+          file bin/nstool
+      - name: Package
+        run: |
+          set -euo pipefail
+          name="${{ github.ref_type == 'tag' && github.ref_name || 'snapshot' }}"
+          mkdir -p licenses
+          cp LICENSE licenses/nstool-LICENSE
+          cp deps/libpietendo/LICENSE licenses/libpietendo-LICENSE
+          cp deps/libtoolchain/LICENSE licenses/libtoolchain-LICENSE
+          cp deps/libfmt/LICENSE.rst licenses/libfmt-LICENSE.rst
+          cp deps/liblz4/LICENSE licenses/liblz4-LICENSE
+          cp deps/libmbedtls/LICENSE licenses/libmbedtls-LICENSE
+          out="nstool-${name}-macos_x86_64.zip"
+          zip -j "$out" bin/nstool licenses/*
+          shasum -a 256 "$out" > "$out.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-x86_64
+          path: nstool-*.zip*
+
+  macos-arm64:
+    name: macos-arm64
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build
+        env:
+          PROJECT_PLATFORM_ARCH: arm64
+        run: |
+          make deps
+          make -j"$(sysctl -n hw.ncpu)"
+          file bin/nstool
+      - name: Package
+        run: |
+          set -euo pipefail
+          name="${{ github.ref_type == 'tag' && github.ref_name || 'snapshot' }}"
+          mkdir -p licenses
+          cp LICENSE licenses/nstool-LICENSE
+          cp deps/libpietendo/LICENSE licenses/libpietendo-LICENSE
+          cp deps/libtoolchain/LICENSE licenses/libtoolchain-LICENSE
+          cp deps/libfmt/LICENSE.rst licenses/libfmt-LICENSE.rst
+          cp deps/liblz4/LICENSE licenses/liblz4-LICENSE
+          cp deps/libmbedtls/LICENSE licenses/libmbedtls-LICENSE
+          out="nstool-${name}-macos_arm64.zip"
+          zip -j "$out" bin/nstool licenses/*
+          shasum -a 256 "$out" > "$out.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: nstool-*.zip*
+
+  release:
+    name: publish release
+    needs: [linux, windows-x64, macos-x86_64, macos-arm64]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "nstool $GITHUB_REF_NAME (nx-fusion build)" \
+            --notes-file - \
+            --verify-tag <<'EOF'
+          nstool 1.9.2 plus the nx-fusion fix for update NCAs whose BKTR patch
+          info has an empty AesCtrEx subsection table. Upstream 1.9.2 segfaults
+          on that layout; hactool treats it as plain AES-CTR.
+
+          The only change on top of v1.9.2 is:
+          https://github.com/nx-fusion/libpietendo/commit/478b65a365e3a3b5b5e028f0308ec1d64a4c1b3b
+          EOF
