@@ -1,10 +1,12 @@
 name: Build release assets
 
-# Builds nstool for all four supported targets and attaches the zips to a
-# GitHub Release when a tag is pushed. Linux and both macOS arches come from
-# the Makefile; Windows uses the upstream Visual Studio solution (the Makefile
-# mingw path does not compile because libtoolchain includes <Windows.h> with
-# the wrong case for a case-sensitive Linux filesystem).
+# Builds nstool for all four supported targets. Each job publishes its own
+# asset to the GitHub Release for the pushed tag, so a slow runner (macOS
+# queues are long) never holds back the other platforms.
+#
+# Linux and both macOS arches use the Makefile; Windows uses the upstream
+# Visual Studio solution because the Makefile's mingw path does not compile
+# (libtoolchain includes <Windows.h>, which is not case-correct on Linux).
 #
 # workflow_dispatch runs the builds without publishing, for validation.
 
@@ -44,6 +46,11 @@ jobs:
           out="nstool-${name}-ubuntu_x86_64.zip"
           zip -j "$out" bin/nstool licenses/*
           sha256sum "$out" > "$out.sha256"
+      - name: Publish
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-release.sh "${{ github.ref_name }}" nstool-*.zip nstool-*.zip.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x86_64
@@ -80,6 +87,12 @@ jobs:
           Compress-Archive -Path "$stage\*" -DestinationPath $out -Force
           $hash = (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
           "$hash  $out" | Out-File -Encoding ascii "$out.sha256"
+      - name: Publish
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-release.sh "${{ github.ref_name }}" nstool-*.zip nstool-*.zip.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: win-x64
@@ -87,14 +100,12 @@ jobs:
 
   macos-x86_64:
     name: macos-x86_64
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
       - name: Build
-        env:
-          PROJECT_PLATFORM_ARCH: x86_64
         run: |
           make deps
           make -j"$(sysctl -n hw.ncpu)"
@@ -113,6 +124,11 @@ jobs:
           out="nstool-${name}-macos_x86_64.zip"
           zip -j "$out" bin/nstool licenses/*
           shasum -a 256 "$out" > "$out.sha256"
+      - name: Publish
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-release.sh "${{ github.ref_name }}" nstool-*.zip nstool-*.zip.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: macos-x86_64
@@ -120,14 +136,12 @@ jobs:
 
   macos-arm64:
     name: macos-arm64
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
       - name: Build
-        env:
-          PROJECT_PLATFORM_ARCH: arm64
         run: |
           make deps
           make -j"$(sysctl -n hw.ncpu)"
@@ -146,35 +160,12 @@ jobs:
           out="nstool-${name}-macos_arm64.zip"
           zip -j "$out" bin/nstool licenses/*
           shasum -a 256 "$out" > "$out.sha256"
+      - name: Publish
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-release.sh "${{ github.ref_name }}" nstool-*.zip nstool-*.zip.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: macos-arm64
           path: nstool-*.zip*
-
-  release:
-    name: publish release
-    needs: [linux, windows-x64, macos-x86_64, macos-arm64]
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Create release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "nstool $GITHUB_REF_NAME (nx-fusion build)" \
-            --notes-file - \
-            --verify-tag <<'EOF'
-          nstool 1.9.2 plus the nx-fusion fix for update NCAs whose BKTR patch
-          info has an empty AesCtrEx subsection table. Upstream 1.9.2 segfaults
-          on that layout; hactool treats it as plain AES-CTR.
-
-          The only change on top of v1.9.2 is:
-          https://github.com/nx-fusion/libpietendo/commit/478b65a365e3a3b5b5e028f0308ec1d64a4c1b3b
-          EOF
